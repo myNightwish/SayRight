@@ -1,4 +1,5 @@
 import '../learning.js';
+import {catalog,inventory,matching,pageOf,readInput,libraryId} from './catalog.mjs';
 import '../queue-core.js';
 import '../conversation-core.js';
 import {createHash, randomUUID} from 'node:crypto';
@@ -23,39 +24,73 @@ function base(raw) {
   const data=raw===null?{}:JSON.parse(raw);
   return {corrections:{},drillState:{},tombstones:{},sceneSaves:{},sceneScripts:{},...data};
 }
-function candidates(db, now) {
-  const {corrections:map,drillState:d}=db;
-  const window=Q.snapshot(map,d);
-  const active=new Set(window.items.map(x=>x.key));
-  const choices=Object.entries(map).filter(([k,x])=>x&&typeof x.better==='string'&&x.better.trim()&&
-    (active.has(k)||(x.sourceLabel==='SayRight English'&&L.stateOf(x)!=='archived')));
-  const stats=C.progress(Object.fromEntries(choices),d,now);
-  const latest=new Map();
-  for (const [k,session] of Object.entries(d)) {
-    if (!k.startsWith(PREFIX)||session?.kind!=='coach-session') continue;
-    for (const item of session.items) {
-      if ((latest.get(item.id)?.at||0)<session.savedAt) latest.set(item.id,{...item,at:session.savedAt});
+function progressFor(db,rows,now){
+  const d=db.drillState, records=new Map(rows.map(r=>[r.id,[]]));
+  const corrections=Object.fromEntries(Object.entries(db.corrections).filter(([,x])=>x?.origin!=='feedback-session'&&typeof x?.better==='string'));
+  const web=C.progress(corrections,d,now), refs=new Map();
+  for(const [k,x] of Object.entries(corrections)){
+    const id=libraryId(k,x), events=records.get(id);
+    refs.set(k,{id,reference:x.better});
+    for(const e of web[k]?.records||[])events.push({kind:'dialogue',at:e.at,scene:clean(e.scene,90),support:e.support,outcome:e.outcome});
+  }
+  for(const [key,s] of Object.entries(d)){
+    if(key.startsWith(PREFIX)&&s?.kind==='coach-session'&&Array.isArray(s.items)){
+      for(const e of s.items)records.get(e.id)?.push({kind:'coach',at:s.savedAt,scene:clean(e.scene,90),
+        listening:e.listening,speaking:e.speaking,transfer:e.transfer,due:e.due});
+    }else if(s?.kind==='practice-attempt'||s?.kind==='practice-self-rating'){
+      const ref=refs.get(s.itemKey);
+      if(!ref||ref.reference!==s.reference)continue;
+      const event=s.kind==='practice-attempt'?{kind:'sentence',at:s.at,correct:s.feedback?.correct,patternUsed:s.feedback?.patternUsed}:
+        {kind:'rating',at:s.at,score:s.score};
+      records.get(ref.id)?.push(event);
     }
   }
-  return choices.map(([key,x])=>{
-    const id=digest([key,x.better,x.expressionChangedAt||0,x.createdAt||0]).slice(0,24);
-    const old=stats[key]?.last;
-    const last=latest.get(id);
-    const useCoach=last && last.at>=(old?.at||0);
-    const at=useCoach?last.at:(old?.at||0);
-    return {id,expression:clean(x.better,320),intent:clean(x.personalContext||x.situation||x.intent,110),
-      due:useCoach?last.due:(old?stats[key].dueAt:(x.sourceLabel==='SayRight English'?x.createdAt+DAY:0)),
-      last:useCoach?{at,scene:last.scene,listening:last.listening,speaking:last.speaking,transfer:last.transfer}:
-        old?{at,scene:clean(old.scene,90),support:old.support,outcome:old.outcome}:null};
-  });
+  for(const r of rows){
+    const events=records.get(r.id).sort((a,b)=>b.at-a.at);
+    const latest=events.find(e=>e.kind==='coach'||e.kind==='dialogue');
+    r.last=latest||null;
+    r.due=latest?.kind==='coach'?latest.due:latest?web[r.key].dueAt:r.coach?r.time+DAY:0;
+    r.observations=events.length;
+  }
+  return records;
 }
 export function learningStore({redis,bucket,mergeStates,clock=Date.now}) {
   const cas="local v=redis.call('GET',KEYS[1]); if (v or '')~=ARGV[1] then return 0 end; redis.call('SET',KEYS[1],ARGV[2]); return 1";
-  async function review() {
+  function inspect(db,now){
+    // Mirror /sync deletion rules in memory. Never merge anything back on a read.
+    const live=mergeStates(db,{});
+    const queue=Q.snapshot(live.corrections,live.drillState);
+    const collection=catalog(live,queue);
+    const records=progressFor(live,collection.rows,now);
+    return {...inventory(collection,now),records};
+
+  }
+  async function review(input={}) {
+    const args=readInput.parse(input);
+    const mode=args.mode||'review';
     const now=clock();
-    const db=base(await redis(['GET',bucket]));
-    const due=candidates(db,now).filter(x=>x.due<=now).sort((a,b)=>a.due-b.due);
-    return {session_id:randomUUID(),items:due.slice(0,3).map(({due,...item})=>item)};
+    const inv=inspect(base(await redis(['GET',bucket])),now);
+    if(mode==='summary')return {counts:inv.counts};
+    if(mode==='search'||mode==='list')return pageOf(inv,args);
+    if(mode==='history'){
+      const events=inv.records.get(args.id);
+      if(!events)throw Error('invalid item');
+      const {offset=0,limit=25}=args,end=offset+limit;
+      const revision=digest([args.id,events]).slice(0,24);
+      if(args.revision&&args.revision!==revision)return {restart:true,revision};
+      return {id:args.id,revision,matched:events.length,offset,next_offset:end<events.length?end:null,items:events.slice(offset,end)};
+    }
+    const practiceItem=x=>({id:x.id,expression:x.expression,intent:clean(x.intent||x.scene,110),last:x.last});
+    let items=inv.due.slice(0,3).map(practiceItem);
+    if(mode==='practice'){
+      const hits=matching(inv.rows,args).filter(x=>x.expression);
+      const byId=new Map(hits.map(x=>[x.id,x]));
+      const picks=args.ids?args.ids.map(id=>byId.get(id)):hits.filter(x=>x.group!=='archived');
+      if(args.ids&&(picks.includes(undefined)||new Set(args.ids).size!==args.ids.length))throw Error('invalid selection');
+      if(!args.ids)picks.sort((a,b)=>a.due-b.due||Number(b.window||false)-Number(a.window||false));
+      items=picks.slice(0,3).map(practiceItem);
+    }
+    return {session_id:randomUUID(),counts:inv.counts,items};
   }
   async function save(input) {
     const data=saveInput.parse(input), {items,additions,session_id}=data;
@@ -69,7 +104,7 @@ export function learningStore({redis,bucket,mergeStates,clock=Date.now}) {
         if(prior.sig!==sig)throw Error('conflict');
         return {...prior.receipt,replayed:true};
       }
-      const valid=new Set(candidates(db,now).map(x=>x.id));
+      const valid=new Set(inspect(db,now).rows.filter(x=>x.expression).map(x=>x.id));
       const records=items.map(x=>{
         if(!valid.has(x.id))throw Error('stale');
         const scores=[x.listening,x.speaking,x.transfer];

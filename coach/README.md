@@ -16,6 +16,15 @@ Configure the server's Redis REST URL and token through its secret manager. On R
 
 In ChatGPT Plugins add a personal custom MCP server at the public origin plus /mcp. Choose OAuth with the pre-registered client ID sayright-chatgpt and its client secret. Use client_secret_post, scope practice, PKCE S256 and the stable ChatGPT callback. Visit the service's approval page only during an OAuth flow you initiated.
 
-The read tool returns at most three due entries from the active window and unarchived coach additions. New sessions can have no candidates. The save tool accepts a session ID and a summary with at most three assessed items and three new expressions. Identical retries reuse the original receipt. Avoid saving full conversations and private details. Entries appear in the inbox; assessments live in drillState under @sayright/coach/v1/ and feed later reviews. Existing web dialogue reports are separate.
+The default review returns at most three due entries from the active window and unarchived coach additions. New sessions can have no candidates. The save tool accepts a session ID and a summary with at most three assessed items and three new expressions. Identical retries reuse the original receipt. Avoid saving full conversations and private details. Entries appear in the inbox; assessments live in drillState under @sayright/coach/v1/ and feed later reviews. Existing web dialogue reports are separate.
 
 Use a private test deployment with separate credentials for initial setup. Check /health and /.well-known/oauth-protected-resource/mcp. Requests to /mcp without credentials must return 401. First test sayright_review without writing. If the app is unavailable in voice, load the review and save the summary from text in the same chat.
+
+## Collection access
+
+Use the existing authenticated connection for a single owner. All reads use one GET of the owner bucket. They do not call a model, write a cursor, or modify study state. Browser-only edits must sync before they appear.
+
+- sayright_summary returns counts. Total is library entries plus scene cards. The pinned window is a subset of active entries. Feedback sessions and scripts are not cards. Distinct counts compare trimmed, whitespace-collapsed, lowercased NFKC text without removing punctuation. No items are auto-deleted.
+- sayright_search searches English, intent and scene, with a group filter. An empty search lists every card. Use context=true for study metadata. Pass next_offset as offset and the revision from page one until next_offset is null. Restart from the beginning if restart=true. Page size defaults to 25 and is capped at 50.
+- sayright_history reads paged coach assessments, linked dialogue evidence outcomes, matching sentence attempts and retained self-ratings by current ID. It does not expose transcripts, private notes, or deleted versions. A missing observation is not a failure.
+- sayright_review accepts mode summary, list, search or history on the same connection. Default mode review keeps the existing schedule. Mode practice can use a topic or 1–3 explicit IDs from search, including scene cards. Archived material requires explicit selection by ID. Only review and practice start sessions. Saving a summary does not promote an item to the practice window.
