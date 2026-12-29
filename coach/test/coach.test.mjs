@@ -55,10 +55,28 @@ test('local end to end: OAuth + MCP SDK + learning store',async t=>{
   assert.ok(errorUrl.searchParams.has('error'));
   const login=await request('/authorize?'+new URLSearchParams(auth));
   assert.equal(login.status,200);
+  assert.equal(login.headers.get('referrer-policy'),'strict-origin');
   const ticket=(await login.text()).match(/name="ticket" value="(\w+)"/)[1];
   const headers={cookie:login.headers.get('set-cookie').split(';')[0],origin:'https://example.org'};
-  const consent=await request('/approve',{ticket,pass:f.env.COACH_APPROVAL_SECRET},headers);
+  const form={ticket,pass:f.env.COACH_APPROVAL_SECRET};
+  for(const [body,opts,message] of [
+    [form,{...headers,origin:'null'},/页面来源/],
+    [form,{...headers,origin:'https://other.invalid'},/页面来源/],
+    [form,{origin:headers.origin},/会话/],
+    [{...form,pass:f.env.COACH_CLIENT_SECRET},headers,/授权口令不匹配/]
+  ]) {
+    const denied=await request('/approve',body,opts);
+    assert.equal(denied.status,403);
+    const result=await denied.text();
+    assert.match(result,message);
+    assert.ok(!result.includes(body.pass)&&!result.includes(ticket));
+  }
+  const consent=await request('/approve',{ticket,pass:' '+form.pass+' '},headers);
   assert.equal(consent.status,303);
+  assert.equal(consent.headers.get('referrer-policy'),'no-referrer');
+  const replay=await request('/approve',form,headers);
+  assert.equal(replay.status,403);
+  assert.match(await replay.text(),/已使用/);
   const callback=new URL(consent.headers.get('location'));
   assert.equal(callback.searchParams.get('iss'),meta.issuer);
   const credentials={client_id:auth.client_id,client_secret:f.env.COACH_CLIENT_SECRET,resource:md.resource};

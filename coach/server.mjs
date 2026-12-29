@@ -58,11 +58,15 @@ export function createCoach({env,keys,bucketOf,redis,mergeStates}) {
         throw new InvalidRequestError('Missing PKCE or state');
       const ticket=await issue('pending',{state:p.state,challenge:p.codeChallenge},300);
       res.cookie('__Host-sayright',ticket,{secure:true,httpOnly:true,sameSite:'lax',path:'/',maxAge:300000});
+      // A form POST under no-referrer can send Origin: null. Preserve only the
+      // origin on this page, never the OAuth query. Keep /approve's strict check.
+      res.set('Referrer-Policy','strict-origin');
       res.set('Content-Security-Policy',"default-src 'none'; frame-ancestors 'none'; base-uri 'none'").type('html').send(
         `<!doctype html><html lang="zh"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
         <title>SayRight 授权</title><h2>连接个人英语教练</h2><p>允许 ChatGPT 读取待练表达，新增收藏并记录学习结果。只在本人刚发起连接时继续。</p>
+        <p>请在 5 分钟内填写 Render 中 COACH_APPROVAL_SECRET 的值。这里不用 OAuth 客户端密钥。</p>
         <form method="post" action="/approve"><input type="hidden" name="ticket" value="${ticket}">
-        <label>本服务的 COACH_APPROVAL_SECRET <input type="password" autocomplete="off" name="pass" required></label>
+        <label>授权口令 <input type="password" autocomplete="off" name="pass" required></label>
         <button>同意并连接</button></form></html>`);
     },
     async challengeForAuthorizationCode(client,code){return (await load('code',code)).challenge;},
@@ -110,10 +114,21 @@ export function createCoach({env,keys,bucketOf,redis,mergeStates}) {
   });
   app.use(mcpAuthRouter(opt));
   app.post('/approve',rateLimit({...limits,limit:10,windowMs:60000}),express.urlencoded({extended:false,limit:'5kb'}),async(req,res)=>{
-    const {ticket,pass:submitted}=req.body||{};
-    if(req.get('origin')!==origin||!codeOK(ticket)||!req.headers.cookie?.split(/;\s*/).includes('__Host-sayright='+ticket)
-       ||!codeOK(submitted)||!timingSafeEqual(Buffer.from(submitted),Buffer.from(pass)))return res.sendStatus(403);
-    const pending=await load('pending',ticket,true);
+    const {ticket,pass:input}=req.body||{};
+    const reject=(reason)=>res.status(403).type('text/plain').send(reason);
+    if(req.get('origin')!==origin)
+      return reject('无法确认页面来源。请关闭旧授权页，从 ChatGPT 重新发起连接。');
+    if(!codeOK(ticket)||!req.headers.cookie?.split(/;\s*/).includes('__Host-sayright='+ticket))
+      return reject('授权会话已过期或不匹配。请允许此站点使用 Cookie，从 ChatGPT 重新连接，只保留最新的授权页。');
+    const submitted=typeof input==='string'?input.trim():'';
+    if(!codeOK(submitted)||!timingSafeEqual(Buffer.from(submitted),Buffer.from(pass)))
+      return reject('授权口令不匹配。请从 ChatGPT 重新连接，填写 Render 中 COACH_APPROVAL_SECRET 的值。');
+    let pending;
+    try { pending=await load('pending',ticket,true); }
+    catch(err){
+      if(err instanceof InvalidGrantError)return reject('授权已过期或已使用。请从 ChatGPT 重新连接，并在 5 分钟内提交。');
+      throw err;
+    }
     const code=await issue('code',{challenge:pending.challenge},90);
     const dest=new URL(callback);
     dest.search=new URLSearchParams({code,state:pending.state,iss:meta.issuer}).toString();
