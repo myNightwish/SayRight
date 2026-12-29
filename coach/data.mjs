@@ -1,4 +1,5 @@
 import '../learning.js';
+import {talk,isTalk,preview,capture,additionInput} from './talk.mjs';
 import {readTargets,assessment,importCards,targetIndex} from './targets.mjs';
 const T=globalThis.SayTargets;
 import {catalog,inventory,matching,pageOf,readInput,libraryId} from './catalog.mjs';
@@ -6,7 +7,7 @@ import '../queue-core.js';
 import '../conversation-core.js';
 import {createHash, randomUUID} from 'node:crypto';
 import {z} from 'zod';
-const L=globalThis.NuanceLearning, C=globalThis.NuanceConversation, Q=globalThis.NuanceQueue;
+const C=globalThis.NuanceConversation, Q=globalThis.NuanceQueue;
 const digest=x=>createHash('sha256').update(JSON.stringify(x)).digest('hex');
 const field=n=>z.string().trim().min(1).max(n).regex(/^[^<>\u0000-\u001f]+$/);
 const score=z.enum(['independent','prompted','missed','untested']);
@@ -15,13 +16,14 @@ export const saveInput=z.object({
   items:z.array(z.object({
     id:z.string().regex(/^[a-f0-9]{24}$/).describe('Exact ID from sayright_review'),
     listening:score, speaking:score, transfer:score,
+    mode:z.enum(['scene_talk','free_talk','recall_talk']).optional(),
     meaning:z.enum(['clear','partial','missed','untested']).optional(),
     use:z.enum(['full','partial','none','untested']).optional(),
     intentRecognition:score.optional(),
     scene:field(90).describe('Short generic scene, without private details'),
     evidence:z.string().trim().max(220).regex(/^[^<>\u0000-\u001f]*$/).describe('Exact short learner quote if available, otherwise empty. No coach quotes.')
   }).strict()).max(3),
-  additions:z.array(z.object({expression:field(220),intent:field(110)}).strict()).max(3)
+  additions:z.array(additionInput).max(3)
 }).strict();
 const DAY=86400000, PREFIX='@sayright/coach/v1/';
 const clean=(s,n)=>String(s||'').replace(/<[^>]*>/g,' ').replace(/\s+/gu,' ').trim().slice(0,n);
@@ -92,6 +94,8 @@ export function learningStore({redis,bucket,mergeStates,clock=Date.now}) {
     const mode=args.mode||'review';
     const now=clock();
     const db=base(await redis(['GET',bucket])),inv=inspect(db,now);
+    if(mode==='capture')return preview(inv,db.drillState,args);
+    if(isTalk(mode))return talk(targetIndex(inv.rows,db.drillState,now),args,now);
     if(mode.startsWith('target'))return readTargets(inv,db.drillState,args,now);
     if(mode==='summary')return {counts:inv.counts};
     if(mode==='search'||mode==='list')return pageOf(inv,args);
@@ -130,12 +134,14 @@ export function learningStore({redis,bucket,mergeStates,clock=Date.now}) {
       const inv=inspect(db,now);
       const valid=new Set(inv.rows.filter(x=>x.expression).map(x=>x.id));
       const index=targetIndex(inv.rows,db.drillState,now);
+      const {corrections,changes:cards,captures}=capture(db,inv,index,additions,now);
+      const added=Object.keys(corrections).length;
       const targetItems=items.filter(x=>index.items.some(t=>t.id===x.id));
       if(targetItems.length){
-        if(targetItems.length!==items.length||additions.length)throw Error('keep target sessions separate');
+        if(targetItems.length!==items.length)throw Error('keep target sessions separate');
         const assessed=targetItems.map(x=>assessment(x,index,now));
-        const receipt={session_id,recorded:assessed.length,added:0,results:assessed.map(({id,due,transfer,use,meaning})=>({id,due,transfer,use,meaning}))};
-        const updated={...db,drillState:{...db.drillState,
+        const receipt={session_id,recorded:assessed.length,added,captures,results:assessed.map(({id,due,transfer,use,meaning,mode})=>({id,due,transfer,use,meaning,mode}))};
+        const updated={...db,corrections:{...db.corrections,...corrections},drillState:{...db.drillState,...cards,
           [k]:{kind:'target-receipt',savedAt:now,sig,receipt},
           [T.prefix+'event/'+session_id]:{kind:'target-event',savedAt:now,items:assessed}
         }};
@@ -151,16 +157,9 @@ export function learningStore({redis,bucket,mergeStates,clock=Date.now}) {
           x.transfer==='independent'?7:x.speaking==='independent'?3:1;
         return {...x,due:now+days*DAY};
       });
-      const corrections={};
-      for(const a of additions){
-        const key=L.keyOf(a.expression);
-        if(Object.hasOwn(Object.prototype,key)||Object.hasOwn(db.tombstones,key)||
-           Object.hasOwn(db.corrections,key)||Object.hasOwn(corrections,key)) continue;
-        corrections[key]=L.create({expression:a.expression,cue:a.intent},'SayRight English',now);
-      }
-      const receipt={session_id,recorded:items.length,added:Object.keys(corrections).length};
+      const receipt={session_id,recorded:items.length,added,captures};
       const event={kind:'coach-session',savedAt:now,sig,items:records,receipt};
-      const changes={corrections,drillState:{[k]:event}};
+      const changes={corrections,drillState:{...cards,[k]:event}};
       const updated={...db,...mergeStates(db,changes)};
       if(await redis(['EVAL',cas,1,bucket,raw||'',JSON.stringify(updated)])===1)return receipt;
     }

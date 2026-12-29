@@ -160,7 +160,7 @@ export function createCoach({env,keys,bucketOf,redis,mergeStates}) {
   },requireBearerAuth({verifier:provider,expectedResource:resource,requiredScopes:[scope],
     resourceMetadataUrl:getOAuthProtectedResourceMetadataUrl(resource)}));
   app.post('/mcp',express.json({limit:'64kb'}),async(req,res)=>{
-    const server=new McpServer({name:'sayright-coach',version:'1.1.0'});
+    const server=new McpServer({name:'sayright-coach',version:'1.2.0'});
     const securitySchemes=[{type:'oauth2',scopes:[scope]}];
     const tool=async fn=>{
       try{return {content:[{type:'text',text:JSON.stringify(await fn())}]};}
@@ -171,7 +171,7 @@ export function createCoach({env,keys,bucketOf,redis,mergeStates}) {
       inputSchema,annotations:{readOnlyHint:true,destructiveHint:false,openWorldHint:false},_meta:{securitySchemes}
     },args=>tool(()=>store.review(read(args))));
     readTool('sayright_review',
-      'Default: start a session with up to three due expressions, hidden until needed. For requested practice across the library use mode practice with a query or 1-3 IDs. For pattern training call mode target_review (intent optional, default one selected due target, no archived or unconfirmed targets). Modes targets, target_summary and target_history are read only. Target IDs and source IDs differ. Also supports explicit summary, list, search and history reads.',
+      'For personal English practice choose scene_talk (scene plus suitable intents), free_talk (follow the learner, one optional target), recall_talk (weak or due targets in fresh settings). Never reveal answers before the attempt. Mode capture previews an expression and optional pattern without writing and returns a new session_id. For requested practice across the library use mode practice with a query or 1-3 IDs. For pattern training call mode target_review (intent optional, default one selected due target, no archived or unconfirmed targets). Modes targets, target_summary and target_history are read only. Target IDs and source IDs differ. Also supports explicit summary, list, search and history reads.',
       readInput.shape,args=>args);
     readTool('sayright_summary','Count all synced library and scene cards, distinct expressions and reasons for exclusion from automatic review. Counts only.',{},()=>({mode:'summary'}));
     readTool('sayright_search','Browse or search the complete collection including inbox, archived and scene cards. Omit query to list. Use next_offset as offset and retain revision until next_offset is null. Restart if restart=true. Request context only if needed.',
@@ -179,7 +179,7 @@ export function createCoach({env,keys,bucketOf,redis,mergeStates}) {
     readTool('sayright_history','Read paged practice events for an item ID from search. No full transcripts. Pass revision and next_offset as offset to continue.',
       {id:readInput.shape.id.unwrap(),offset:filters.offset,limit:filters.limit,revision:filters.revision},args=>({...args,mode:'history'}));
     server.registerTool('sayright_save',{
-      description:'On explicit request at the end, save one summary using the session_id from sayright_review. Up to three practiced items and three new expressions. Never store full transcripts or secrets. Use untested for skills not observed. For a target_review pass target IDs only, additions empty, meaning, use and intentRecognition. Speaking independent means full use without help. Transfer needs delayed reuse in another scene. Omit untested items. Retry unchanged.',
+      description:'On explicit request, save an approved capture or summary using a fresh session_id from sayright_review. Additions keep the original expression. Use action select and pattern only for confirmed targets, suggest for candidates, source for source only. A chat capture alone must have items empty. Up to three practiced items and three new expressions. Never store full transcripts or secrets. Use untested for skills not observed. For talks or target_review pass target IDs only, mode, meaning, use and intentRecognition. Speaking independent means full use without help. Transfer needs delayed reuse in another scene. Omit untested items. Retry unchanged.',
       inputSchema:saveInput,annotations:{readOnlyHint:false,destructiveHint:false,idempotentHint:true,openWorldHint:false},_meta:{securitySchemes}
     },args=>tool(()=>store.save(args)));
     const transport=new StreamableHTTPServerTransport({sessionIdGenerator:undefined,enableJsonResponse:true});

@@ -12,8 +12,12 @@ export const filters={
   revision:z.string().regex(/^[a-f0-9]{24}$/).optional().describe('Use the first page revision on following pages')
 };
 export const readInput=z.object({
-  mode:z.enum(['review','summary','list','search','practice','history','targets','target_review','target_summary','target_history']).optional(),
+  mode:z.enum(['review','summary','list','search','practice','history','targets','target_review','target_summary','target_history','scene_talk','free_talk','recall_talk','capture']).optional(),
   ...filters,
+  scene:z.string().trim().min(1).max(100).optional().describe('Requested conversation setting, not a source topic filter.'),
+  intents:z.array(z.string().trim().min(1).max(80)).max(6).optional().describe('Alternative suitable communicative intentions for talk modes'),
+  expression:z.string().trim().min(1).max(220).optional().describe('Exact source for a read-only capture preview'),
+  pattern:z.string().trim().min(1).max(220).optional().describe('Optional grounded Pattern or Chunk for capture preview'),
   intent:z.string().trim().max(100).optional(),
   topic:z.string().trim().max(80).optional().describe('Original topic only. Do not filter when changing contexts.'),
   number:z.number().int().positive().optional(),

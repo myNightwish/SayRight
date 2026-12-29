@@ -141,9 +141,10 @@ export function assessment(x, index, now) {
   const t = index.items.find((t) => t.id === x.id && t.selected && !t.archived);
   if (!t) throw Error('inactive target');
   const match = x.scene.match(
-    /^\[(clear|partial|missed|untested)\/(full|partial|none|untested)\/(independent|prompted|missed|untested)\]\s*(.+)$/,
+    /^\[(clear|partial|missed|untested)\/(full|partial|none|untested)\/(independent|prompted|missed|untested)(?:\/(scene_talk|free_talk|recall_talk))?\]\s*(.+)$/,
   );
-  const scene = (match?.[4] || x.scene).trim();
+  const scene = (match?.[5] || x.scene).trim();
+  const mode=x.mode??match?.[4];
   const meaning = x.meaning ?? match?.[1] ?? 'untested',
     use = x.use ?? match?.[2] ?? 'untested',
     intentRecognition = x.intentRecognition ?? match?.[3] ?? 'untested';
@@ -157,5 +158,12 @@ export function assessment(x, index, now) {
   if (use === 'full' && x.speaking === 'untested') throw Error('missing support level');
   if (x.transfer === 'independent' && (x.speaking !== 'independent' || meaning !== 'clear'))
     throw Error('not independent');
-  return T.assess({ ...x, scene, meaning, use, intentRecognition }, index.history.get(x.id) || [], now);
+  const history=index.history.get(x.id)||[];
+  const lastUse=history.find(v=>v.speaking!=='untested' && ['partial','full'].includes(v.use));
+  const trainedToday=history.some(v=>T.localDay(v.at)===T.localDay(now)&&
+    (v.speaking!=='untested'||v.listening!=='untested'||v.use==='none'));
+  const repeated=lastUse && T.norm(lastUse.scene)===T.norm(scene);
+  const transfer=x.transfer==='independent'&&(trainedToday||repeated||['prompted','missed'].includes(intentRecognition))
+    ?'untested':x.transfer;
+  return T.assess({ ...x,mode,scene,meaning,use,intentRecognition,transfer },history,now);
 }

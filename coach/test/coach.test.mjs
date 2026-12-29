@@ -114,6 +114,19 @@ test('local end to end: OAuth + MCP SDK + learning store',async t=>{
   assert.equal(data.drillState.existing.savedAt,1);assert.equal(data.sceneSaves.saved.savedAt,1);
   assert.equal(data.corrections['i ended up staying in.'].studyState,'inbox');
   assert.equal(f.m.get('other'),'unrelated');
+  const source='Could we push it back?';
+  const peek=await call('sayright_review',{mode:'capture',expression:source,pattern:'Could we …'});
+  assert.equal(peek.source_id,r.items[0].id);
+  const saved=await call('sayright_save',{session_id:peek.session_id,items:[],additions:[
+    {expression:source,intent:'+|请求与求助|委婉询问|职场与协作|Could we …|'+peek.source_id}]});
+  assert.equal(saved.added,0);
+  assert.equal(saved.captures[0].status,'selected');
+  for(const mode of ['scene_talk','free_talk','recall_talk']){
+    const talk=await call('sayright_review',{mode,scene:'改签',intents:['请求与求助']});
+    assert.equal(talk.mode,mode);
+    assert.equal(talk.items[0].id,saved.captures[0].targets[0].id);
+    assert.equal(talk.items[0].practice_scene,'改签');
+  }
   assert.equal((await request('/revoke',{...credentials,token})).status,200);
   assert.equal((await request('/mcp',null,{authorization:'Bearer '+token})).status,401);
 });
@@ -226,4 +239,94 @@ test('target import preserves original records, separates attempts and enforces 
   updated.corrections.a.better='A revised expression.';
   f.m.set('target',JSON.stringify(updated));
   await assert.rejects(save(),/stale/);
+});
+
+test('capture preserves existing source and separates suggestions, selection and receipts',async()=>{
+ const f=fixture(),store=learningStore(f);
+ const initial=f.m.get('target');
+ const expression='Could we push it back?',pattern='push it back';
+ const preview=await store.review({mode:'capture',expression,pattern});
+ assert.equal(preview.candidates[0].pattern,pattern);
+ assert.equal(f.m.get('target'),initial);
+ const source_id=preview.source_id;
+ const a={expression,pattern,source_id,intent:'建议与安排',purpose:'推迟日期',topic:'工作',action:'suggest'};
+ const save=(addition,session_id=randomUUID())=>store.save({session_id,items:[],additions:[addition]});
+ const suggested=await save(a,preview.session_id);
+ assert.equal(suggested.added,0);
+ assert.equal(suggested.captures[0].status,'candidate');
+ assert.equal((await store.review({mode:'free_talk'})).items.length,0);
+ const confirmed=await save({...a,action:'select'});
+ assert.equal(confirmed.captures[0].targets[0].id,suggested.captures[0].targets[0].id);
+ assert.equal(confirmed.captures[0].targets[0].queued,true);
+ assert.equal((await save(a,preview.session_id)).replayed,true);
+ await assert.rejects(save({...a,action:'select'},preview.session_id),/conflict/);
+ const id=confirmed.captures[0].targets[0].id;
+ assert.equal((await store.review({mode:'target_history',id})).matched,0);
+ const db=JSON.parse(f.m.get('target'));
+ assert.deepEqual(db.corrections,JSON.parse(initial).corrections);
+ await assert.rejects(save({...a,pattern:'push it forward'}),/match source/);
+ await assert.rejects(save({...a,pattern:'ush'}),/match source/);
+ await assert.rejects(save({...a,source_id:'0'.repeat(24)}),/stale/);
+ const pending=await save({expression:'I lost track of time.',intent:'?|原句'});
+ assert.equal(pending.captures[0].status,'candidate');
+ assert.equal((await save({expression:'New …',intent:'~|只收藏'})).captures[0].status,'source');
+ assert.equal((await save({expression:'archived content',intent:'+|请求|举例|工作|content'})).captures[0].status,'archived');
+ assert.equal((await store.review({mode:'target_summary'})).counts.selected,1);
+});
+
+test('three talk modes, weak-item priority, no accidental score during chat capture and delayed reuse',async()=>{
+ const f=fixture(); let now=Date.UTC(2026,1,1,1);
+ const store=learningStore({...f,clock:()=>now});
+ const capture=(expression,intent,session_id=randomUUID())=>store.save({session_id,items:[],additions:[{expression,intent}]});
+ const p=await capture('Could we …?','+|请求|委婉请求|工作');
+ const first=p.captures[0].targets[0];
+ assert.equal(first.queued,true);
+ const session=await store.review({mode:'scene_talk',scene:'旅行',intents:['请求','解释']});
+ assert.equal(session.items[0].practice_scene,'旅行');
+ assert.equal(session.items[0].topic,'工作');
+ const b=await capture('I was hoping …','+|表达愿望|表达期望|日常');
+ const second=b.captures[0].targets[0];
+ const free=await store.review({mode:'free_talk',limit:3});
+ assert.equal(free.items.length,1);
+ assert.equal((await store.review({mode:'scene_talk',intent:'拒绝'})).reason,'no_matching_target');
+ const event={id:first.id,scene:'[clear/full/independent/scene_talk] 旅行',listening:'untested',speaking:'independent',transfer:'independent',evidence:'Could we catch a later flight?'};
+ const save=(item,session_id=randomUUID(),additions=[])=>store.save({session_id,items:[item],additions});
+ const result=await save(event,session.session_id);
+ assert.equal(result.results[0].mode,'scene_talk');
+ assert.equal(result.results[0].transfer,'untested');
+ assert.equal((await store.review({mode:'recall_talk',intent:'请求'})).reason,'not_due');
+ assert.equal((await store.review({mode:'recall_talk',intent:'请求',include_later:true})).items.length,1);
+ const other=await save({...event,id:second.id,scene:'[partial/partial/prompted/free_talk] 工作',speaking:'prompted',transfer:'untested',evidence:'I was hoping'},randomUUID(),[{expression:'Let me …',intent:'?|用法'}]);
+ assert.equal(other.added,1);
+ assert.equal(other.recorded,1);
+ assert.equal(other.captures[0].status,'candidate');
+ assert.equal((await store.review({mode:'recall_talk'})).items.length,0);
+ now+=4*86400000;
+ const review=await store.review({mode:'recall_talk',limit:3});
+ assert.deepEqual(review.items.map(t=>t.id),[second.id,first.id]);
+ assert.equal(review.items[0].focus,'retry');
+ assert.equal(review.items[1].focus,'change_scene');
+ assert.ok(review.items[1].avoid_scenes.includes('旅行'));
+ assert.notEqual(review.items[1].practice_scene,'旅行');
+ const moved=await save({...event,scene:'[clear/full/independent/recall_talk] 聚会',evidence:'Could we split the bill?'},review.session_id);
+ assert.equal(moved.results[0].transfer,'independent');
+ assert.equal(moved.results[0].due,now+7*86400000);
+ now+=86400000;
+ const repeated=await save({...event,scene:'[clear/full/independent/recall_talk] 聚会'});
+ assert.equal(repeated.results[0].transfer,'untested');
+ const hist=await store.review({mode:'target_history',id:first.id});
+ assert.equal(hist.items[0].mode,'recall_talk');
+ assert.equal(hist.items[0].scene,'聚会');
+});
+
+test('duplicate capture does not create sessions with false attempts or displace a full queue',async()=>{
+ const f=fixture(),store=learningStore(f);
+ const add=(expression)=>store.save({session_id:randomUUID(),items:[],additions:[{expression,intent:'描述状态'}]});
+ for(let i=0;i<11;i++)await add('Example '+i+' …');
+ const receipt=await add('Example 10 …');
+ assert.equal(receipt.added,0);
+ assert.equal(receipt.captures[0].targets[0].queued,false);
+ const stats=await store.review({mode:'target_summary'});
+ assert.deepEqual(stats.counts,{sources:11,targets:11,selected:11,queued:10,due:11});
+ assert.equal((await store.review({mode:'target_history',id:receipt.captures[0].targets[0].id})).matched,0);
 });
