@@ -4,7 +4,11 @@ import { randomUUID } from 'node:crypto';
 import { hashId } from './catalog.mjs';
 const T = globalThis.SayTargets;
 export function importCards(payload, rows, drill) {
-  const { entries } = JSON.parse(gunzipSync(Buffer.from(payload, 'base64'), { maxOutputLength: 3000000 }));
+  let entries;
+  try {
+    ({entries}=JSON.parse(gunzipSync(Buffer.from(payload,'base64'),{maxOutputLength:3000000})));
+    if(!Array.isArray(entries))throw Error();
+  } catch {throw Error('invalid seed');}
   const live = new Map(rows.map((r) => [r.id, r.expression]));
   const changes = {};
   for (const [number, ids, topic, items] of entries) {

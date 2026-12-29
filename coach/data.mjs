@@ -81,6 +81,7 @@ export function learningStore({redis,bucket,mergeStates,clock=Date.now}) {
       if(!Object.keys(changes).length)throw Error('no matching sources');
       changes[marker]={kind:'target-import',savedAt:clock()};
       const updated={...db,drillState:{...db.drillState,...changes}};
+      console.log('Target import validated',Object.keys(changes).length-1,'cards, prior size in bytes',Buffer.byteLength(raw||''));
       if(await redis(['EVAL',cas,1,bucket,raw||'',JSON.stringify(updated)])===1)
         return targetIndex(inv.rows,updated.drillState,clock()).counts;
     }

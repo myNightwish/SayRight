@@ -575,3 +575,14 @@ body {
   background: rgba(255, 255, 255, 0.6);
   border-radius: 10px;
 }
+
+.popup-library {
+  display: flex;
+  align-items: center;
+  justify-content: space-around;
+  margin: 0 0 10px;
+  border-radius: 12px;
+  background: var(--glass);
+}
+.popup-library .collection-link { padding: 9px; white-space: nowrap; }
+.brand .popup-talk { background: var(--violet-deep); color: #fff; padding: 6px 16px; border-radius: 14px; }

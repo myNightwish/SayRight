@@ -31,7 +31,13 @@ export function createCoach({env,keys,bucketOf,redis,mergeStates}) {
           const status=await store.bootstrap(env.SAYRIGHT_PATTERN_SEED);
           console.log('Target catalog initialized',JSON.stringify(status));
           return;
-        } catch {console.error('Target import unavailable',attempt);if(attempt<3)await new Promise(resolve=>setTimeout(resolve,5000));}
+        } catch(error) {
+          // Only report known categories, never request bodies, credentials or personal data.
+          const reason=/^(?:no matching sources|unmatched target|busy|同步存储 HTTP [0-9]{3}|invalid seed|storage size limit)$/.test(error.message)
+            ? error.message : error instanceof SyntaxError?'decode':error.name==='TimeoutError'?'timeout':'storage or validation';
+          console.error('Target import unavailable',attempt,reason,env.SAYRIGHT_PATTERN_SEED.length);
+          if(attempt<3)await new Promise(resolve=>setTimeout(resolve,5000));
+        }
       }
     };
     void bootstrap();

@@ -178,9 +178,13 @@ async function redisCommand(command) {
     method: "POST",
     headers: { Authorization: `Bearer ${UPSTASH_TOKEN}`, "Content-Type": "application/json" },
     body: JSON.stringify(command),
-    signal: AbortSignal.timeout(15000),
+    signal: AbortSignal.timeout(command[0]==="EVAL" ? 30000 : 15000),
   });
-  if (!response.ok) throw new Error(`同步存储 HTTP ${response.status}`);
+  if (!response.ok) {
+    const errorText = await response.text?.().catch(()=> '') || '';
+    if (/max(?:imum)? (?:request|record|message|payload) size|too large|size limit/i.test(errorText)) throw Error('storage size limit');
+    throw new Error(`同步存储 HTTP ${response.status}`);
+  }
   const data = await response.json();
   if (data.error) throw new Error(`同步存储失败: ${data.error}`);
   return data.result;
