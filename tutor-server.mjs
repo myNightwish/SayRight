@@ -138,7 +138,7 @@ function checkKey(provided) {
     if (!u || u.day !== day) { u = { day, count: 0 }; usage.set(provided, u); }
     if (u.count >= DAILY_QUOTA) return { ok: false, reason: "quota" };
     u.count += 1;
-    if (u.count === DAILY_QUOTA) console.warn(`[quota] 口令 ${provided} 今日已达上限 ${DAILY_QUOTA}`);
+    if (u.count === DAILY_QUOTA) console.warn(`[quota] 今日请求已达上限 ${DAILY_QUOTA}`);
   }
   return { ok: true };
 }
@@ -155,11 +155,12 @@ console.log(
 //     合并 = 按 key 求并集，同 key 取 savedAt 更新的一条 → 不重复。
 //   - 删除用「墓碑」传播：某端删掉的 key 记一条 {deletedAt}，合并时若墓碑比数据新就抹掉 → 不会「删了又被别端旧数据复活」。
 // 存储后端优先 Upstash Redis（免费、持久、REST 免依赖）；未配置则退回进程内存（Render 休眠/重部会丢，仅供本地验证）。
-// ⚠️ 临时联调：把 Upstash 凭证写成兜底默认值（仍然「环境变量优先」，Render 上配了就用配的）。
-// 注意 SayRight 是公开仓库 —— 一旦提交推送，这个 token 会永久留在公开 git 历史里。
-// 联调确认同步能通之后，请到 Upstash 控制台 Rotate 掉这个 token，并把下面两行改回纯 process.env。
-const UPSTASH_URL = process.env.UPSTASH_REDIS_REST_URL || "https://magical-yak-173317.upstash.io";
-const UPSTASH_TOKEN = process.env.UPSTASH_REDIS_REST_TOKEN || "gQAAAAAAAqUFAAIgcDFlMDZmN2ExNzRlMzc0YTkwYTM1NDY1ZGJkY2RlMzJmMg";
+// 只从服务端环境加载。不要在源码中保留默认凭证。
+const UPSTASH_URL = process.env.UPSTASH_REDIS_REST_URL;
+const UPSTASH_TOKEN = process.env.UPSTASH_REDIS_REST_TOKEN;
+if (process.env.RENDER && (!UPSTASH_URL || !UPSTASH_TOKEN || !ACCESS_KEY_REQUIRED)) {
+  throw Error('Render 需要配置 Redis 和用户访问口令，拒绝在未鉴权或非持久化状态下运行');
+}
 const SYNC_PERSISTENT = Boolean(UPSTASH_URL && UPSTASH_TOKEN);
 const memStore = new Map(); // 内存兜底：bucketKey -> stateObject
 console.log("| 收藏同步:", SYNC_PERSISTENT ? "Upstash 已启用(持久)" : "内存态(重启即失，配 UPSTASH_REDIS_REST_* 可持久)");
@@ -1445,7 +1446,18 @@ async function handleJudge(req, res) {
   sendJson(res, 200, parsed);
 }
 
+// sayright-coach-v1
+const coach = process.env.SAYRIGHT_COACH === "1"
+  ? (await import("./coach/server.mjs")).createCoach({
+      env: process.env, redis: redisCommand, keys: ACCESS_KEYS, bucketOf, mergeStates
+    }) : null;
 const server = http.createServer(async (req, res) => {
+  const pathOnly=(req.url || "").split("?")[0];
+  if (coach && (["/mcp","/authorize","/approve","/token","/revoke"].includes(pathOnly) ||
+    pathOnly.startsWith("/.well-known/"))) return coach(req,res);
+  if (process.env.SAYRIGHT_DATA_ONLY === "1" && req.method === "POST" && pathOnly !== "/sync") {
+    return sendJson(res, 403, {error:"此服务仅开放学习数据接口"});
+  }
   if (req.method === "OPTIONS") {
     sendJson(res, 204, {});
     return;
@@ -1515,7 +1527,7 @@ function lanAddresses() {
 server.listen(PORT, HOST, () => {
   console.log(`服务监听 ${HOST}:${PORT}`);
   console.log(`本机访问: http://127.0.0.1:${PORT}/scene.html`);
-  const lans = lanAddresses();
+  const lans = (coach || HOST === "127.0.0.1") ? [] : lanAddresses();
   if (HOST !== "127.0.0.1" && lans.length) {
     console.log("同一 WiFi 下的 iPhone 可访问（任选其一）:");
     for (const ip of lans) console.log(`  http://${ip}:${PORT}/scene.html`);

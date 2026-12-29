@@ -7,6 +7,10 @@
   "scripts": {
     "tutor": "node tutor-server.mjs",
     "test": "node --test tests/*.test.mjs",
-    "sync:migrate": "node scripts/migrate-sync.mjs"
-  }
+    "sync:migrate": "node scripts/migrate-sync.mjs",
+    "test:coach": "npm run test --workspace=sayright-coach"
+  },
+  "workspaces": [
+    "coach"
+  ]
 }
