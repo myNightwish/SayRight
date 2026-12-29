@@ -1,5 +1,5 @@
 /* global chrome, NuanceLearning, NuanceCapture */
-importScripts('learning.js', 'capture-core.js', 'feedback-core.js', 'dictionary-core.js', 'pdf-source.js', 'queue-core.js', 'conversation-core.js', 'queue-store.js');
+importScripts('learning.js','targets-core.js', 'capture-core.js', 'feedback-core.js', 'dictionary-core.js', 'pdf-source.js', 'queue-core.js', 'conversation-core.js', 'queue-store.js');
 const MODEL_ORIGIN = 'http://127.0.0.1:48773';
 const SYNC_ORIGIN = 'https://nuance-drfi.onrender.com';
 const FIELDS = ['corrections','sceneSaves','sceneScripts','drillState'];
@@ -75,7 +75,23 @@ async function capture(message,sender) {
     return {ok:true,key:saved.key,text:saved.item.better,personalContext:saved.item.personalContext,practiceCue:saved.item.situation,active:saved.active,existed:saved.existed,localOnly:!latest.access};
   });
 }
+async function targetWrite(action){
+ return serialized(async()=>{
+   const db=await readState();
+   const {source,patch}=await SayTargets.change(db,action);
+   const next={nuanceCaptureSyncPending:true,drillState:{...db.drillState,...patch.drillState}};
+   if(patch.corrections)next.corrections={...db.corrections,...patch.corrections};
+   await chrome.storage.local.set(next);
+   requestSync();
+   return {ok:true,source,localOnly:!db.access};
+ });
+}
+
 chrome.runtime.onMessage.addListener((message,sender,respond)=>{
+  if(message.type==='nuance:target-change'){
+    if(sender.url?.split(/[?#]/)[0]!==chrome.runtime.getURL('patterns.html'))return false;
+    targetWrite(message.action).then(respond,error=>respond({ok:false,error:error.message}));return true;
+  }
   const ownedPages=['collection.html','chat.html','quiz.html','pdf-reader.html'];
   if(message.type==='nuance:queue-capabilities'){
     if(!ownedPages.some(page=>sender.url?.split(/[?#]/)[0]===chrome.runtime.getURL(page)))return false;
@@ -96,6 +112,17 @@ chrome.runtime.onMessage.addListener((message,sender,respond)=>{
   if(reader){sender={...sender,tab:{...sender.tab,title:pdfSource?`${pdfSource.fileName} · 第 ${pdfSource.page} 页`:'PDF 阅读',url:''}};}
   const attachPdf=item=>{if(pdfSource)NuancePdfSource.attach(item,pdfSource);return item;};
   const work=async()=>{
+    if(message.type==='nuance:target-preview'){
+      const db=await readState(),text=SayTargets.clean(message.text);
+      if(!text||text.length>1200)throw Error('请选择一句话');
+      const row=await SayTargets.locate(db,text);
+      return {ok:true,version:row?.card?.savedAt||0,intents:SayTargets.intents,targets:row?.card?.targets?.length?row.card.targets:SayTargets.suggest(text,db.drillState)};
+    }
+    if(message.type==='nuance:target-save')return targetWrite({...message,type:'collect',title:sender.tab.title,url:sender.tab.url,pdfSource});
+    if(message.type==='nuance:open-targets'&&SayTargets.idOK(message.source)){
+      await chrome.tabs.create({url:chrome.runtime.getURL('patterns.html#'+message.source)});return {ok:true};
+    }
+
     if(message.type==='nuance:dictionary'){
       const text=typeof message.text==='string'?message.text.trim():'';
       if(!text||text.length>1200)throw new Error('请选择 1～1200 个字符');

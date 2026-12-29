@@ -975,6 +975,10 @@ function sendJson(res, status, payload) {
 // 静态文件托管：只放行白名单文件（手机经浏览器访问各页面用），
 // 避免暴露 .env、tutor-server.mjs 等敏感文件。
 const STATIC_FILES = {
+  "/patterns.html":"text/html; charset=utf-8",
+  "/patterns.css":"text/css; charset=utf-8",
+  "/patterns.js":"application/javascript; charset=utf-8",
+  "/targets-core.js":"application/javascript; charset=utf-8",
   "/pdf-reader.html": "text/html; charset=utf-8",
   "/pdf-reader.js": "application/javascript; charset=utf-8",
   "/pdf-reader-bridge.js": "application/javascript; charset=utf-8",
@@ -1050,6 +1054,7 @@ function serveStatic(res, url) {
 function readBody(req) {
   return new Promise((resolve) => {
     let raw = "";
+    req.setEncoding("utf8");
     req.on("data", (chunk) => (raw += chunk));
     req.on("end", () => {
       try {

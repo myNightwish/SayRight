@@ -9,7 +9,7 @@ OUT="nuance-语差-v${VER}.zip"
 rm -f "$OUT"
 
 zip -r "$OUT" \
-  manifest.json \
+  manifest.json patterns.html patterns.css patterns.js targets-core.js \
   config.js auth.js sync.js learning.js queue-core.js conversation-core.js queue-store.js dialogue-ui.js dialogue.css learning-workspace.js feedback-core.js dictionary-core.js pdf-source.js capture-core.js extension-background.js selection-capture.js \
   pdf-reader.html pdf-reader.js pdf-reader-bridge.js pdf-reader.css pdf-selection.js vendor/pdfjs \
   popup.html popup.js \

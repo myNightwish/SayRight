@@ -12,8 +12,14 @@ export const filters={
   revision:z.string().regex(/^[a-f0-9]{24}$/).optional().describe('Use the first page revision on following pages')
 };
 export const readInput=z.object({
-  mode:z.enum(['review','summary','list','search','practice','history']).optional(),
+  mode:z.enum(['review','summary','list','search','practice','history','targets','target_review','target_summary','target_history']).optional(),
   ...filters,
+  intent:z.string().trim().max(100).optional(),
+  topic:z.string().trim().max(80).optional().describe('Original topic only. Do not filter when changing contexts.'),
+  number:z.number().int().positive().optional(),
+  source_id:z.string().regex(/^[a-f0-9]{24}$/).optional(),
+  status:z.enum(['selected','candidate','queued','due']).optional(),
+  include_later:z.boolean().optional().describe('For requested extra practice, include targets not due yet.'),
   id:z.string().regex(/^[a-f0-9]{24}$/).optional().describe("Required for history"),
   ids:z.array(z.string().regex(/^[a-f0-9]{24}$/)).min(1).max(3).optional().describe('Only for practice. IDs selected from search.')
 }).strict();

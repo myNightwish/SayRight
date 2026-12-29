@@ -9,7 +9,7 @@ window.NUANCE_MODEL_ORIGIN = location.protocol === "chrome-extension:"
 
 // H5 移动端共享底栏。Chrome 插件弹窗保持原布局，不注入导航。
 (() => {
-  if (location.protocol === "chrome-extension:") return;
+  if (location.protocol === "chrome-extension:" || location.pathname.endsWith("/patterns.html")) return;
 
   const path = location.pathname.replace(/\/+$/, "");
   const page = path.split("/").pop() || "index.html";

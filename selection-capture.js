@@ -3,7 +3,7 @@
   function installSelectionCapture(sendMessage, options={}) {
     const send=message=>sendMessage({...message,...(selected?.source?{pdfSource:selected.source}:{})});
     const host=document.createElement('div');host.setAttribute('data-nuance-capture','');
-    const shadow=host.attachShadow({mode:'open'});
+    const shadow=host.attachShadow({mode:globalThis.chrome?.runtime?.id?'closed':'open'});
     const style=document.createElement('style');style.textContent=`
       :host{all:initial;position:fixed;z-index:2147483647;display:none;color:#251e3d;font:14px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}
       *{box-sizing:border-box} .panel{width:min(350px,calc(100vw - 24px));padding:16px;background:#fff;border:1px solid #e2dcf4;border-radius:16px;box-shadow:0 12px 42px #24154230}
@@ -65,6 +65,88 @@
       text=text.slice(Math.max(0,index-1500),Math.max(0,index)+needle.length+1800);
       if(!message && !block.matches('article'))text=[block.previousElementSibling?.textContent?.slice(-700)||'',text,block.nextElementSibling?.textContent?.slice(0,700)||''].join('\n');
       return text.slice(0,5000);
+    }
+    async function selectTargets(){
+      if(busy||!selected)return;
+      const text=selected.text.trim().replace(/\s+/gu," ");
+      const panel=shell();panel.append(node('strong','收藏原句 · 选择想练的部分'));
+      panel.style.maxHeight='min(620px,85vh)';panel.style.overflowY='auto';
+      const quote=node('p',text,'quote'),status=node('p','正在查找已有结构…','hint');
+      panel.append(quote,status);fitPanel();
+      let result;
+      try{result=await send({type:'nuance:target-preview',text});if(!result?.ok)throw Error(result?.error||'请重新加载插件');}
+      catch(e){status.textContent=e.message;return}
+      const targets=result.targets;
+      const list=node('div',''),custom=node('div','');
+      const redraw=()=>{
+        list.replaceChildren();quote.replaceChildren();
+        const marks=Array(text.length).fill(0);
+        for(const t of targets){
+          const label=node('label','');label.style.cssText='display:flex;align-items:flex-start;gap:8px;border-radius:10px;margin:7px 0;border:1px solid #e4def3;padding:9px;cursor:pointer';
+          const box=node('input','');box.type='checkbox';box.checked=t.selected;box.style.cssText='accent-color:#6d48df;flex:none;margin:4px 0';
+          const group=node('div','');group.style.overflowWrap='anywhere'; const color=t.type==='Chunk'?'#087666':'#603bd1';
+          const type=node('small',t.type+' · '+t.intent);type.style.color=color;
+          const pat=node('div',t.pattern);pat.style.fontWeight='650';
+          group.append(type,pat,node('div',t.purpose,'hint'));label.append(box,group);list.append(label);
+          if(t.selected){
+            label.style.background=t.type==='Chunk'?'#f1fcf8':'#f7f4ff';
+            let pos=0;const norm=s=>s.toLowerCase().replaceAll('’',"'");
+            for(let part of t.pattern.split('…')){
+              part=part.trim();if(!part)continue;
+              const start=norm(text).indexOf(norm(part),pos);if(start<0)continue;
+              pos=start+part.length;marks.fill(t.type==='Chunk'?2:1,start,pos);
+            }
+          }
+          box.onchange=()=>{t.selected=box.checked;redraw()};
+        }
+        for(let i=0,j=0;i<text.length;i=j){
+          j=i+1;while(j<text.length&&marks[j]===marks[i])j++;
+          const span=node('span',text.slice(i,j));span.style.background=['transparent','#e4d8ff','#c7efe5'][marks[i]];quote.append(span);
+        }
+        status.textContent=targets.length?'勾选你想复用的部分，可多选。':'没有匹配项，可自己划选，也可先暂存。';
+        fitPanel();
+      };
+      function add(){
+        custom.replaceChildren();
+        const words=node('div',''),input=node('textarea',''),label=node('input','');
+        input.placeholder='点亮固定词，或手动输入，… 表示可替换部分';input.rows=2;
+        label.placeholder='你想表达的意思';label.maxLength=100;label.style.cssText='border:1px solid #ddd6ef;border-radius:8px;padding:8px;width:100%;margin:5px 0';
+        const tokens=text.split(/\s+/),fixed=new Set();
+        for(const [i,w] of tokens.entries()){
+          const el=button(w,()=>{
+            if(fixed.has(i))fixed.delete(i);else fixed.add(i);
+            el.className=fixed.has(i)?'':'secondary';
+            let last=-1;const parts=[];
+            for(const [j,v] of tokens.entries())if(fixed.has(j)){
+              if(last!==-1&&last+1!==j)parts.push('…');parts.push(v);last=j;
+            }
+            if(parts.length&&last!==tokens.length-1)parts.push('…');
+            input.value=parts.join(' ');
+          },'secondary');el.style.cssText='margin:2px;padding:3px 6px;overflow-wrap:anywhere;max-width:100%';words.append(el);
+        }
+        const intent=node('select','');intent.style.cssText='margin:6px 0 12px;padding:6px;border-radius:8px';
+        for(const item of result.intents)intent.append(new Option(item,item));
+        custom.append(words,input,label,intent,button('添加并选中',()=>{
+           const pattern=input.value.trim().replaceAll('...','…'),purpose=label.value.trim();
+           if(!pattern||!purpose){status.textContent='请填写结构和想表达的意思。';return}
+           const old=targets.find(t=>t.pattern===pattern);
+           if(old)old.selected=true;else targets.push({id:Array.from(crypto.getRandomValues(new Uint8Array(12)),x=>x.toString(16).padStart(2,'0')).join(''),pattern,purpose,intent:intent.value,type:pattern.includes('…')?'Pattern':'Chunk',practice:[],selected:true});
+           custom.replaceChildren();redraw();
+        }),button('取消',()=>custom.replaceChildren(),'secondary'));fitPanel();
+      }
+      async function save(only){
+        if(busy)return;
+        if(!only&&!targets.some(t=>t.selected)){status.textContent='请先选目标，或点击「只存原句」。';return}
+        busy=true;
+        try{
+          const out=await send({type:'nuance:target-save',text,version:result.version,only,targets:only?[]:targets,cue:only?'':targets.find(t=>t.selected)?.purpose||''});
+          if(!out?.ok)throw Error(out?.error||'保存未完成');
+          panel.replaceChildren(node('strong',only?'原句已保存':'已保存 · '+targets.filter(t=>t.selected).length+' 个目标'),node('p',text,'quote'),node('p',out.localOnly?'已存插件，设置访问口令后可同步。':'已存插件，后台将同步。','hint'),button('继续阅读',hide,'secondary'),button('查看目标与练习',()=>send({type:'nuance:open-targets',source:out.source})));
+          fitPanel()
+        }catch(e){status.textContent=e.message;panel.scrollTop=0}finally{busy=false}
+      }
+      panel.append(list,button('＋ 自己划选',add,'secondary'),custom);
+      const actions=node('div','','actions');actions.append(button('只存原句',()=>save(true),'secondary'),button('收藏所选',()=>save(false)));panel.append(actions,button('用原方式生成情境',capture,'secondary'));redraw();
     }
     async function capture(){
       if(busy||!selected)return;busy=true;
@@ -141,7 +223,7 @@
       selected={text,range:range.cloneRange(),source:options.sourceFor?.(range)};saved=null;
       surface.replaceChildren();const mini=node('div','','mini');mini.setAttribute('role','toolbar');mini.setAttribute('aria-label','表达工具');
       const translate=iconButton('转化',['M4 7h13M14 4l3 3-3 3M20 17H7M10 14l-3 3 3 3'],lookup);
-      const collect=iconButton('收藏',['M6 4h12v17l-6-4-6 4V4Z'],capture);
+      const collect=iconButton('收藏',['M6 4h12v17l-6-4-6 4V4Z'],globalThis.chrome?.runtime?.id?selectTargets:capture);
       const compare=iconButton('对比',['M9 4H4v16h5M15 4h5v16h-5M12 3v18M7 9h2M15 15h2'],text.length>=20?captureFeedback:openImage);
       translate.disabled=text.length>1200;collect.disabled=text.length<2||text.length>1200;
       mini.append(translate,collect,compare);surface.append(mini);position(range.getBoundingClientRect());

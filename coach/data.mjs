@@ -1,4 +1,6 @@
 import '../learning.js';
+import {readTargets,assessment,importCards,targetIndex} from './targets.mjs';
+const T=globalThis.SayTargets;
 import {catalog,inventory,matching,pageOf,readInput,libraryId} from './catalog.mjs';
 import '../queue-core.js';
 import '../conversation-core.js';
@@ -13,6 +15,9 @@ export const saveInput=z.object({
   items:z.array(z.object({
     id:z.string().regex(/^[a-f0-9]{24}$/).describe('Exact ID from sayright_review'),
     listening:score, speaking:score, transfer:score,
+    meaning:z.enum(['clear','partial','missed','untested']).optional(),
+    use:z.enum(['full','partial','none','untested']).optional(),
+    intentRecognition:score.optional(),
     scene:field(90).describe('Short generic scene, without private details'),
     evidence:z.string().trim().max(220).regex(/^[^<>\u0000-\u001f]*$/).describe('Exact short learner quote if available, otherwise empty. No coach quotes.')
   }).strict()).max(3),
@@ -65,11 +70,28 @@ export function learningStore({redis,bucket,mergeStates,clock=Date.now}) {
     return {...inventory(collection,now),records};
 
   }
+  // One private owner-scoped import. No credentials or learning material in the repository.
+  async function bootstrap(encoded){
+    const marker=T.prefix+'initial/'+digest(encoded).slice(0,24);
+    for(let i=0;i<4;i++){
+      const raw=await redis(['GET',bucket]),db=base(raw);
+      if(db.drillState[marker])return 'existing';
+      const inv=inspect(db,clock());
+      const changes=importCards(encoded,inv.rows,db.drillState);
+      if(!Object.keys(changes).length)throw Error('no matching sources');
+      changes[marker]={kind:'target-import',savedAt:clock()};
+      const updated={...db,drillState:{...db.drillState,...changes}};
+      if(await redis(['EVAL',cas,1,bucket,raw||'',JSON.stringify(updated)])===1)
+        return targetIndex(inv.rows,updated.drillState,clock()).counts;
+    }
+    throw Error('busy');
+  }
   async function review(input={}) {
     const args=readInput.parse(input);
     const mode=args.mode||'review';
     const now=clock();
-    const inv=inspect(base(await redis(['GET',bucket])),now);
+    const db=base(await redis(['GET',bucket])),inv=inspect(db,now);
+    if(mode.startsWith('target'))return readTargets(inv,db.drillState,args,now);
     if(mode==='summary')return {counts:inv.counts};
     if(mode==='search'||mode==='list')return pageOf(inv,args);
     if(mode==='history'){
@@ -104,7 +126,21 @@ export function learningStore({redis,bucket,mergeStates,clock=Date.now}) {
         if(prior.sig!==sig)throw Error('conflict');
         return {...prior.receipt,replayed:true};
       }
-      const valid=new Set(inspect(db,now).rows.filter(x=>x.expression).map(x=>x.id));
+      const inv=inspect(db,now);
+      const valid=new Set(inv.rows.filter(x=>x.expression).map(x=>x.id));
+      const index=targetIndex(inv.rows,db.drillState,now);
+      const targetItems=items.filter(x=>index.items.some(t=>t.id===x.id));
+      if(targetItems.length){
+        if(targetItems.length!==items.length||additions.length)throw Error('keep target sessions separate');
+        const assessed=targetItems.map(x=>assessment(x,index,now));
+        const receipt={session_id,recorded:assessed.length,added:0,results:assessed.map(({id,due,transfer,use,meaning})=>({id,due,transfer,use,meaning}))};
+        const updated={...db,drillState:{...db.drillState,
+          [k]:{kind:'target-receipt',savedAt:now,sig,receipt},
+          [T.prefix+'event/'+session_id]:{kind:'target-event',savedAt:now,items:assessed}
+        }};
+        if(await redis(['EVAL',cas,1,bucket,raw||'',JSON.stringify(updated)])===1)return receipt;
+        continue;
+      }
       const records=items.map(x=>{
         if(!valid.has(x.id))throw Error('stale');
         const scores=[x.listening,x.speaking,x.transfer];
@@ -129,5 +165,5 @@ export function learningStore({redis,bucket,mergeStates,clock=Date.now}) {
     }
     throw Error('busy');
   }
-  return {review,save};
+  return {review,save,bootstrap};
 }

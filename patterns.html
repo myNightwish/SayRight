@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>SayRight · 句型与词块</title>
+    <link rel="icon" href="icons/icon48.png" />
+    <link rel="stylesheet" href="patterns.css" />
+  </head>
+  <body>
+    <header class="top">
+      <div class="wrap">
+        <div class="bar">
+          <button class="brand" data-a="nav" data-k="capture">
+            <img class="logo" alt="" src="icons/icon48.png" />SayRight
+          </button>
+          <nav id="nav"></nav>
+          <div class="local">
+            <button class="text startNow" data-a="quickChat" id="quickChat">聊一句</button
+            ><span id="local">读取中</span
+            ><button class="ico" data-a="help" title="使用说明" aria-label="使用说明" id="help">?</button>
+          </div>
+        </div>
+      </div>
+    </header>
+    <main class="wrap" id="main"></main>
+    <footer>
+      SayRight　·　<a href="collection.html">返回整句表达库</a>　·　<a
+        href="patterns.html#talk"
+        id="directTalk"
+        >聊一句</a
+      >
+    </footer>
+    <dialog id="dialog"></dialog>
+    <div role="status" id="notice" class="notice"></div>
+    <script src="config.js"></script>
+    <script src="auth.js"></script>
+    <script src="learning.js"></script>
+    <script src="queue-core.js"></script>
+    <script src="capture-core.js"></script>
+    <script src="targets-core.js"></script>
+    <script src="sync.js"></script>
+    <script src="patterns.js"></script>
+  </body>
+</html>
