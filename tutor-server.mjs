@@ -174,6 +174,45 @@ function bucketOf(provided) {
 const EMPTY_STATE = () => ({ corrections: {}, sceneSaves: {}, sceneScripts: {}, drillState: {}, tombstones: {} });
 
 async function redisCommand(command) {
+  // The sync and coach writers both use compare-and-set. Keep the existing Redis
+  // value format, including when upgrading a bucket that is already several MB.
+  if (command[0] === "EVAL" && command[2] === 1 && command.length === 6 &&
+      command[3].startsWith("nuance:sync:") && command[4].length > 500000 &&
+      command[1].includes("ARGV[1]") && command[1].includes("ARGV[2]")) {
+    return compareLargeBucket(command[3],command[4],command[5]);
+  }
+  return redisRequest(command);
+}
+
+async function compareLargeBucket(key, prior, next) {
+  // The checksum identifies a snapshot for optimistic concurrency, not authentication.
+  const check = crypto.createHash("sha1").update(prior).digest("hex");
+  const script = `if type(redis.sha1hex) ~= 'function' then return -1 end
+    local val = redis.call('GET',KEYS[1])
+    if not val or redis.sha1hex(val) ~= ARGV[1] then return 0 end
+    redis.call('SET',KEYS[1],ARGV[2])
+    return 1`;
+  let result;
+  try {
+    result = await redisRequest(["EVAL",script,1,key,check,next]);
+  } catch (error) {
+    if (!error.unsupportedLua) throw error;
+    result = -1;
+  }
+  if (result !== -1) return result;
+  // Redis-compatible providers without sha1hex can compare the exact bytes
+  // against a short-lived snapshot. Both requests fit independently.
+  const snapshot=key+":cas:"+crypto.randomUUID();
+  const ok=await redisRequest(["SET",snapshot,prior,"EX",90,"NX"]);
+  if(ok!=="OK")throw Error("snapshot unavailable");
+  return redisRequest(["EVAL",`local prev = redis.call('GET',KEYS[2])
+    redis.call('DEL',KEYS[2])
+    if not prev or redis.call('GET',KEYS[1]) ~= prev then return 0 end
+    redis.call('SET',KEYS[1],ARGV[1])
+    return 1`,2,key,snapshot,next]);
+}
+
+async function redisRequest(command) {
   const response = await fetch(UPSTASH_URL, {
     method: "POST",
     headers: { Authorization: `Bearer ${UPSTASH_TOKEN}`, "Content-Type": "application/json" },
@@ -183,10 +222,16 @@ async function redisCommand(command) {
   if (!response.ok) {
     const errorText = await response.text?.().catch(()=> '') || '';
     if (/max(?:imum)? (?:request|record|message|payload) size|too large|size limit/i.test(errorText)) throw Error('storage size limit');
-    throw new Error(`同步存储 HTTP ${response.status}`);
+    const error=new Error(`同步存储 HTTP ${response.status}`);
+    error.unsupportedLua = response.status===400 && /sha1hex|lua|script/i.test(errorText);
+    throw error;
   }
   const data = await response.json();
-  if (data.error) throw new Error(`同步存储失败: ${data.error}`);
+  if (data.error) {
+    const error=new Error("同步存储失败");
+    error.unsupportedLua=/sha1hex|lua|script/i.test(data.error);
+    throw error;
+  }
   return data.result;
 }
 
@@ -204,7 +249,9 @@ async function mergeStoredState(bucket, client) {
   for (let attempt = 0; attempt < 8; attempt++) {
     const raw = await redisCommand(["GET", bucket]);
     const merged = mergeStates(raw ? JSON.parse(raw) : EMPTY_STATE(), client);
-    const saved = await redisCommand(["EVAL", script, 1, bucket, raw || "", JSON.stringify(merged)]);
+    const next=JSON.stringify(merged);
+    if (raw===next) return merged;
+    const saved = await redisCommand(["EVAL", script, 1, bucket, raw || "", next]);
     if (saved === 1) return merged;
   }
   throw new Error("同步冲突，请稍后重试；本地数据已保留");
